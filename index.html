@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>랜덤 이미지 스피드 게임</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Noto Sans KR', sans-serif;
+        }
+        .fade-in {
+            animation: fadeIn 0.5s ease-in-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .countdown-text {
+            font-size: 15vw;
+            animation: countdown-zoom 1s ease-in-out infinite;
+        }
+        @keyframes countdown-zoom {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.2); opacity: 0.7; }
+        }
+        .end-text {
+            font-size: 15vw;
+            animation: fadeIn 2s ease-in-out;
+        }
+        .click-prompt {
+            position: absolute;
+            bottom: 2rem;
+            left: 50%;
+            transform: translateX(-50%);
+            background-color: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 0.5rem 1rem;
+            border-radius: 9999px;
+            font-size: 1rem;
+            pointer-events: none; /* 클릭 이벤트를 방해하지 않도록 함 */
+            z-index: 10;
+        }
+
+        /* 게임 실행 시 전체 화면 스타일 */
+        body.game-playing {
+            overflow: hidden;
+        }
+        body.game-playing #app {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            max-width: none;
+            border-radius: 0;
+            padding: 1rem;
+            background-color: #111827; /* Dark background */
+            color: white;
+        }
+        body.game-playing .countdown-text,
+        body.game-playing .end-text {
+            color: #e5e7eb;
+        }
+        body.game-playing .text-gray-500 {
+            color: #9ca3af;
+        }
+        .end-game-btn {
+            position: fixed;
+            top: 1.5rem;
+            right: 1.5rem;
+            z-index: 100;
+            background-color: rgba(255, 255, 255, 0.2);
+            color: white;
+            border-radius: 9999px;
+            padding: 0.5rem;
+            line-height: 1;
+            transition: background-color 0.2s;
+        }
+        .end-game-btn:hover {
+            background-color: rgba(255, 255, 255, 0.3);
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800 flex items-center justify-center min-h-screen">
+    <div id="app" class="w-full max-w-lg mx-auto bg-white rounded-2xl shadow-lg p-4 sm:p-8 transition-all duration-300">
+        <!-- 앱 콘텐츠가 여기에 렌더링됩니다. -->
+    </div>
+
+    <script type="module">
+        const app = document.getElementById('app');
+
+        // 상태 관리 객체
+        const state = {
+            currentPage: 'HOME', // HOME, CREATE, LIST, OPTIONS, PLAYING, EDIT
+            games: [],
+            newGame: {
+                files: [],
+            },
+            editingGame: { // 수정 중인 게임의 임시 상태
+                newName: '',
+                newFiles: [],
+            },
+            selectedGameId: null,
+            gameOptions: {
+                imageTime: 3,
+                showAnswer: true,
+                answerTime: 2,
+                random: true,
+                useImageTimeLimit: true,
+                useAnswerTimeLimit: true,
+            }
+        };
+
+        // --- 유틸리티 함수 ---
+        const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+        
+        const waitForClick = () => {
+            return new Promise(resolve => {
+                const listener = (e) => {
+                    // 끝내기 버튼 클릭은 제외
+                    if(e.target.closest && e.target.closest('.end-game-btn')) return;
+                    app.removeEventListener('click', listener);
+                    resolve();
+                };
+                app.addEventListener('click', listener);
+            });
+        };
+
+        const fileToDataUrl = (file) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+        };
+
+        // --- 데이터 관리 ---
+        const db = {
+            load: () => {
+                const data = localStorage.getItem('randomImageGames');
+                state.games = data ? JSON.parse(data) : [];
+            },
+            save: () => {
+                localStorage.setItem('randomImageGames', JSON.stringify(state.games));
+            }
+        };
+
+        // --- 렌더링 함수 ---
+        const render = () => {
+            app.innerHTML = '';
+            app.classList.add('fade-in');
+            setTimeout(() => app.classList.remove('fade-in'), 500);
+
+            if(state.currentPage === 'PLAYING' && !document.querySelector('.end-game-btn')) {
+                const endBtn = document.createElement('button');
+                endBtn.className = 'end-game-btn';
+                endBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>`;
+                endBtn.onclick = () => {
+                    showConfirmModal('게임 끝내기', '정말로 현재 게임을 끝내고 처음 화면으로 돌아가시겠습니까?', () => {
+                        navigateTo('HOME');
+                    });
+                };
+                document.body.appendChild(endBtn);
+            } else if (state.currentPage !== 'PLAYING') {
+                const endBtn = document.querySelector('.end-game-btn');
+                if (endBtn) endBtn.remove();
+            }
+
+            switch (state.currentPage) {
+                case 'HOME': renderHomePage(); break;
+                case 'CREATE': renderCreatePage(); break;
+                case 'LIST': renderListPage(); break;
+                case 'OPTIONS': renderOptionsPage(); break;
+                case 'PLAYING': renderPlayingPage(); break;
+                case 'EDIT': renderEditPage(); break;
+            }
+        };
+
+        const renderHomePage = () => {
+            app.innerHTML = `
+                <div class="text-center">
+                    <h1 class="text-4xl font-bold mb-2 text-indigo-600">랜덤 이미지</h1>
+                    <h2 class="text-5xl font-bold mb-8">스피드 게임</h2>
+                    <div class="space-y-4">
+                        <button id="create-btn" class="w-full bg-indigo-600 text-white font-bold py-4 px-6 rounded-lg text-xl hover:bg-indigo-700 transition-transform transform hover:scale-105">
+                            새 게임 생성
+                        </button>
+                        <button id="list-btn" class="w-full bg-gray-200 text-gray-800 font-bold py-4 px-6 rounded-lg text-xl hover:bg-gray-300 transition-transform transform hover:scale-105">
+                            게임 목록
+                        </button>
+                    </div>
+                    <p class="text-xs text-gray-400 mt-12">made by 승생님</p>
+                </div>
+            `;
+            document.getElementById('create-btn').onclick = () => navigateTo('CREATE');
+            document.getElementById('list-btn').onclick = () => navigateTo('LIST');
+        };
+
+        const renderCreatePage = async () => {
+            let fileListHTML = state.newGame.files.length > 0 ?
+                state.newGame.files.map((file) => `
+                    <div class="flex items-center space-x-3 p-3 bg-gray-50 rounded-lg">
+                        <p class="flex-grow truncate text-sm" title="${file.name}">${file.name}</p>
+                        <input type="text" data-file-name="${file.name}" class="answer-input text-sm border-gray-300 rounded-md shadow-sm w-32 focus:ring-indigo-500 focus:border-indigo-500" placeholder="정답 입력">
+                    </div>
+                `).join('') :
+                '<p class="text-center text-gray-500 p-4">업로드할 사진 파일을 선택해주세요.</p>';
+
+            app.innerHTML = `
+                <h2 class="text-2xl font-bold mb-6 text-center">새 게임 생성</h2>
+                <div class="space-y-4">
+                    <input type="file" id="file-upload" multiple accept="image/*" class="hidden">
+                    <label for="file-upload" class="cursor-pointer w-full flex justify-center items-center bg-indigo-100 text-indigo-700 font-bold py-3 px-6 rounded-lg hover:bg-indigo-200 transition-colors">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
+                        사진 파일 업로드
+                    </label>
+                    <div id="file-list" class="space-y-2 max-h-60 overflow-y-auto p-2 border rounded-lg bg-white">${fileListHTML}</div>
+                </div>
+                <div class="mt-8 flex space-x-3">
+                    <button id="back-btn" class="w-full bg-gray-200 text-gray-800 font-bold py-3 px-6 rounded-lg hover:bg-gray-300 transition">뒤로</button>
+                    <button id="save-btn" class="w-full bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition" ${state.newGame.files.length === 0 ? 'disabled' : ''}>저장하기</button>
+                </div>
+            `;
+            document.getElementById('file-upload').onchange = (e) => { state.newGame.files = Array.from(e.target.files); render(); };
+            document.getElementById('back-btn').onclick = () => { state.newGame = { files: [] }; navigateTo('HOME'); };
+            document.getElementById('save-btn').onclick = handleSaveGame;
+        };
+
+        const renderListPage = () => {
+            let gamesHTML = state.games.length > 0 ?
+                state.games.map(game => `
+                    <div class="flex items-center justify-between p-4 bg-gray-50 rounded-lg shadow-sm">
+                        <div>
+                            <p class="font-bold text-lg">${game.name}</p>
+                            <p class="text-sm text-gray-500">이미지 ${game.images.length}개</p>
+                        </div>
+                        <div class="flex space-x-2">
+                            <button class="edit-btn bg-gray-500 text-white p-2 rounded-full hover:bg-gray-600 transition" data-game-id="${game.id}" title="수정">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M17.414 2.586a2 2 0 00-2.828 0L7 10.172V13h2.828l7.586-7.586a2 2 0 000-2.828z" /><path fill-rule="evenodd" d="M2 6a2 2 0 012-2h4a1 1 0 010 2H4v10h10v-4a1 1 0 112 0v4a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" clip-rule="evenodd" /></svg>
+                            </button>
+                            <button class="play-btn bg-indigo-500 text-white p-2 rounded-full hover:bg-indigo-600 transition" data-game-id="${game.id}" title="실행">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clip-rule="evenodd" /></svg>
+                            </button>
+                            <button class="delete-btn bg-red-500 text-white p-2 rounded-full hover:bg-red-600 transition" data-game-id="${game.id}" title="삭제">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 012 0v6a1 1 0 11-2 0V8z" clip-rule="evenodd" /></svg>
+                            </button>
+                        </div>
+                    </div>
+                `).join('') :
+                '<p class="text-center text-gray-500 p-8">생성된 게임이 없습니다.</p>';
+
+            app.innerHTML = `
+                <h2 class="text-2xl font-bold mb-6 text-center">게임 목록</h2>
+                <div class="space-y-3">${gamesHTML}</div>
+                <div class="mt-8"> <button id="back-btn" class="w-full bg-gray-200 text-gray-800 font-bold py-3 px-6 rounded-lg hover:bg-gray-300 transition">처음으로</button> </div>
+            `;
+            document.getElementById('back-btn').onclick = () => navigateTo('HOME');
+            document.querySelectorAll('.play-btn').forEach(btn => btn.onclick = (e) => handlePlayGame(e.currentTarget.dataset.gameId));
+            document.querySelectorAll('.delete-btn').forEach(btn => btn.onclick = (e) => handleDeleteGame(e.currentTarget.dataset.gameId));
+            document.querySelectorAll('.edit-btn').forEach(btn => btn.onclick = (e) => handleEditGame(e.currentTarget.dataset.gameId));
+        };
+        
+        const renderEditPage = () => {
+            const game = state.games.find(g => g.id === state.selectedGameId);
+            if (!game) { navigateTo('LIST'); return; }
+
+            let newFileListHTML = state.editingGame.newFiles.length > 0 ?
+                state.editingGame.newFiles.map(file => `
+                    <div class="flex items-center space-x-3 p-3 bg-indigo-50 rounded-lg">
+                        <p class="flex-grow truncate text-sm" title="${file.name}">${file.name}</p>
+                        <input type="text" data-file-name="${file.name}" class="answer-input text-sm border-gray-300 rounded-md shadow-sm w-32 focus:ring-indigo-500 focus:border-indigo-500" placeholder="정답 입력">
+                    </div>
+                `).join('') :
+                '<p class="text-center text-gray-400 text-sm p-2">추가할 파일을 선택하세요.</p>';
+
+            app.innerHTML = `
+                <h2 class="text-2xl font-bold mb-6 text-center">게임 수정</h2>
+                <div class="space-y-6">
+                    <div>
+                        <label for="game-name" class="block text-sm font-medium text-gray-700">게임 이름</label>
+                        <input type="text" id="game-name" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500" value="${state.editingGame.newName}">
+                    </div>
+                    <div>
+                        <p class="block text-sm font-medium text-gray-700 mb-2">이미지 추가</p>
+                         <input type="file" id="file-add" multiple accept="image/*" class="hidden">
+                        <label for="file-add" class="cursor-pointer w-full flex justify-center items-center bg-indigo-100 text-indigo-700 font-bold py-3 px-6 rounded-lg hover:bg-indigo-200 transition-colors">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" /></svg>
+                            파일 추가
+                        </label>
+                        <div class="mt-2 text-xs text-gray-500">현재 이미지: ${game.images.length}개</div>
+                        <div id="new-file-list" class="mt-2 space-y-2 max-h-40 overflow-y-auto p-2 border rounded-lg bg-white">${newFileListHTML}</div>
+                    </div>
+                </div>
+                <div class="mt-8 flex space-x-3">
+                    <button id="back-btn" class="w-full bg-gray-200 text-gray-800 font-bold py-3 px-6 rounded-lg hover:bg-gray-300 transition">목록으로</button>
+                    <button id="update-btn" class="w-full bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition">수정 완료</button>
+                </div>
+            `;
+            document.getElementById('file-add').onchange = (e) => { state.editingGame.newFiles = Array.from(e.target.files); render(); };
+            document.getElementById('game-name').oninput = (e) => { state.editingGame.newName = e.target.value; };
+            document.getElementById('back-btn').onclick = () => navigateTo('LIST');
+            document.getElementById('update-btn').onclick = handleUpdateGame;
+        };
+
+        const renderOptionsPage = () => {
+             app.innerHTML = `
+                <div class="text-center">
+                    <h2 class="text-2xl font-bold mb-6">게임 옵션 설정</h2>
+                    <div class="space-y-6 text-left">
+                        <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                            <span class="font-medium text-gray-700">이미지 랜덤 재생</span>
+                            <label for="random-play" class="inline-flex relative items-center cursor-pointer"><input type="checkbox" id="random-play" class="sr-only peer" ${state.gameOptions.random ? 'checked' : ''}><div class="w-11 h-6 bg-gray-200 rounded-full peer peer-focus:ring-4 peer-focus:ring-indigo-300 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div></label>
+                        </div>
+                        <div class="p-3 bg-gray-50 rounded-lg">
+                           <div class="flex items-center justify-between mb-3">
+                                <span class="font-medium text-gray-700">제한 시간 사용</span>
+                                <label for="use-image-time-limit" class="inline-flex relative items-center cursor-pointer"><input type="checkbox" id="use-image-time-limit" class="sr-only peer" ${state.gameOptions.useImageTimeLimit ? 'checked' : ''}><div class="w-11 h-6 bg-gray-200 rounded-full peer peer-focus:ring-4 peer-focus:ring-indigo-300 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div></label>
+                            </div>
+                            <div id="image-time-container" class="${state.gameOptions.useImageTimeLimit ? '' : 'hidden'}">
+                                <label for="image-time" class="block text-sm font-medium text-gray-500">이미지 재생 시간 (1~10초)</label>
+                                <div class="flex items-center space-x-3 mt-1"><input type="range" id="image-time" min="1" max="10" value="${state.gameOptions.imageTime}" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"><span id="image-time-value" class="font-bold text-indigo-600 w-8 text-center">${state.gameOptions.imageTime}초</span></div>
+                            </div>
+                        </div>
+                        <div class="p-3 bg-gray-50 rounded-lg">
+                           <div class="flex items-center justify-between">
+                                <span class="font-medium text-gray-700">이미지 후 정답 보기</span>
+                                <label for="show-answer" class="inline-flex relative items-center cursor-pointer"><input type="checkbox" id="show-answer" class="sr-only peer" ${state.gameOptions.showAnswer ? 'checked' : ''}><div class="w-11 h-6 bg-gray-200 rounded-full peer peer-focus:ring-4 peer-focus:ring-indigo-300 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div></label>
+                            </div>
+                            <div id="answer-options-container" class="mt-3 pt-3 border-t ${state.gameOptions.showAnswer ? '' : 'hidden'}">
+                                <div class="flex items-center justify-between mb-3">
+                                    <span class="font-medium text-gray-700">정답 보기 시간 사용</span>
+                                    <label for="use-answer-time-limit" class="inline-flex relative items-center cursor-pointer"><input type="checkbox" id="use-answer-time-limit" class="sr-only peer" ${state.gameOptions.useAnswerTimeLimit ? 'checked' : ''}><div class="w-11 h-6 bg-gray-200 rounded-full peer peer-focus:ring-4 peer-focus:ring-indigo-300 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div></label>
+                                </div>
+                                <div id="answer-time-container" class="${state.gameOptions.useAnswerTimeLimit ? '' : 'hidden'}">
+                                    <label for="answer-time" class="block text-sm font-medium text-gray-500">정답 보기 시간 (1~5초)</label>
+                                    <div class="flex items-center space-x-3 mt-1"><input type="range" id="answer-time" min="1" max="5" value="${state.gameOptions.answerTime}" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"><span id="answer-time-value" class="font-bold text-indigo-600 w-8 text-center">${state.gameOptions.answerTime}초</span></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="mt-8 flex space-x-3">
+                        <button id="back-list-btn" class="w-full bg-gray-200 text-gray-800 font-bold py-3 px-6 rounded-lg hover:bg-gray-300 transition">뒤로</button>
+                        <button id="start-game-btn" class="w-full bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition">게임 실행</button>
+                    </div>
+                </div>
+            `;
+            document.getElementById('back-list-btn').onclick = () => navigateTo('LIST');
+            document.getElementById('start-game-btn').onclick = handleStartGame;
+            document.getElementById('random-play').onchange = (e) => state.gameOptions.random = e.target.checked;
+            document.getElementById('use-image-time-limit').onchange = (e) => { state.gameOptions.useImageTimeLimit = e.target.checked; document.getElementById('image-time-container').classList.toggle('hidden', !e.target.checked); };
+            document.getElementById('image-time').oninput = (e) => { state.gameOptions.imageTime = e.target.value; document.getElementById('image-time-value').textContent = `${e.target.value}초`; };
+            document.getElementById('show-answer').onchange = (e) => { state.gameOptions.showAnswer = e.target.checked; document.getElementById('answer-options-container').classList.toggle('hidden', !e.target.checked); };
+            document.getElementById('use-answer-time-limit').onchange = (e) => { state.gameOptions.useAnswerTimeLimit = e.target.checked; document.getElementById('answer-time-container').classList.toggle('hidden', !e.target.checked); };
+            document.getElementById('answer-time').oninput = (e) => { state.gameOptions.answerTime = e.target.value; document.getElementById('answer-time-value').textContent = `${e.target.value}초`; };
+        };
+
+        const renderPlayingPage = async () => {
+            const game = state.games.find(g => g.id === state.selectedGameId);
+            if (!game) { navigateTo('LIST'); return; }
+
+            app.innerHTML = `<div class="flex items-center justify-center h-full w-full cursor-pointer"></div>`;
+            const contentArea = app.querySelector('div');
+
+            for (let i = 3; i > 0; i--) {
+                contentArea.innerHTML = `<h1 class="countdown-text font-bold">${i}</h1>`;
+                await sleep(1000);
+            }
+
+            let images = [...game.images];
+            if (state.gameOptions.random) { images.sort(() => Math.random() - 0.5); }
+
+            for (const item of images) {
+                const clickPromptHTML = !state.gameOptions.useImageTimeLimit ? `<div class="click-prompt">클릭하여 다음으로</div>` : '';
+                contentArea.innerHTML = `<div class="relative w-full h-full flex items-center justify-center"><img src="${item.dataUrl}" class="max-h-full max-w-full w-auto object-contain fade-in rounded-lg shadow-md">${clickPromptHTML}</div>`;
+                if (state.gameOptions.useImageTimeLimit) { await sleep(state.gameOptions.imageTime * 1000); } else { await waitForClick(); }
+
+                if (state.gameOptions.showAnswer) {
+                    const answerClickPromptHTML = !state.gameOptions.useAnswerTimeLimit ? `<div class="click-prompt">클릭하여 다음으로</div>` : '';
+                    contentArea.innerHTML = `<div class="relative w-full h-full flex flex-col items-center justify-center text-center fade-in"><p class="text-gray-500 text-lg mb-2">정답</p><h2 class="text-5xl font-bold">${item.answer}</h2>${answerClickPromptHTML}</div>`;
+                    if (state.gameOptions.useAnswerTimeLimit) { await sleep(state.gameOptions.answerTime * 1000); } else { await waitForClick(); }
+                }
+            }
+
+            contentArea.classList.remove('cursor-pointer');
+            contentArea.innerHTML = `<h1 class="end-text font-bold text-center">끝</h1>`;
+            await sleep(3000);
+            navigateTo('HOME');
+        };
+        
+        // --- 모달 함수 ---
+        const showModal = (title, message) => {
+            const modal = document.createElement('div');
+            modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4';
+            modal.innerHTML = `<div class="bg-white rounded-lg shadow-xl p-6 w-full max-w-sm text-center fade-in"><h3 class="text-xl font-bold mb-4">${title}</h3><p class="text-gray-600 mb-6">${message}</p><button class="ok-btn bg-indigo-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-indigo-700 transition">확인</button></div>`;
+            document.body.appendChild(modal);
+            modal.querySelector('.ok-btn').onclick = () => document.body.removeChild(modal);
+        };
+        const showConfirmModal = (title, message, onConfirm) => {
+            const modal = document.createElement('div');
+            modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4';
+            modal.innerHTML = `
+                <div class="bg-white rounded-lg shadow-xl p-6 w-full max-w-sm text-center fade-in">
+                    <h3 class="text-xl font-bold mb-4">${title}</h3>
+                    <p class="text-gray-600 mb-6">${message}</p>
+                    <div class="flex space-x-3">
+                        <button class="cancel-btn w-full bg-gray-200 text-gray-800 font-bold py-2 px-6 rounded-lg hover:bg-gray-300 transition">취소</button>
+                        <button class="ok-btn w-full bg-indigo-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-indigo-700 transition">확인</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+            const remove = () => document.body.removeChild(modal);
+            modal.querySelector('.ok-btn').onclick = () => { onConfirm(); remove(); };
+            modal.querySelector('.cancel-btn').onclick = remove;
+        };
+
+        // --- 이벤트 핸들러 ---
+        const handleSaveGame = async () => {
+            const inputs = document.querySelectorAll('.answer-input');
+            const answers = {};
+            inputs.forEach(input => {
+                answers[input.dataset.fileName] = input.value.trim() || '정답 추후 공개';
+            });
+            const gameImages = [];
+            for (const file of state.newGame.files) {
+                try {
+                    const dataUrl = await fileToDataUrl(file);
+                    gameImages.push({ dataUrl, answer: answers[file.name] });
+                } catch (error) { showModal("오류", `${file.name} 파일을 처리하는 데 실패했습니다.`); return; }
+            }
+            const gameName = `게임 ${state.games.length + 1}`;
+            state.games.push({ id: Date.now().toString(), name: gameName, images: gameImages });
+            db.save();
+            showModal("완료", "새 게임 생성이 완료되었습니다!");
+            state.newGame = { files: [] };
+            navigateTo('LIST');
+        };
+        const handlePlayGame = (gameId) => { state.selectedGameId = gameId; navigateTo('OPTIONS'); };
+        const handleDeleteGame = (gameId) => {
+             showConfirmModal('게임 삭제', '정말로 이 게임을 삭제하시겠습니까? 되돌릴 수 없습니다.', () => {
+                state.games = state.games.filter(game => game.id !== gameId);
+                db.save();
+                render();
+            });
+        };
+        const handleStartGame = () => { navigateTo('PLAYING'); };
+        
+        const handleEditGame = (gameId) => {
+            const game = state.games.find(g => g.id === gameId);
+            if(game) {
+                state.selectedGameId = gameId;
+                state.editingGame = { newName: game.name, newFiles: [] };
+                navigateTo('EDIT');
+            }
+        };
+
+        const handleUpdateGame = async () => {
+            const game = state.games.find(g => g.id === state.selectedGameId);
+            if (!game) return;
+
+            // 1. 이름 변경
+            const newName = state.editingGame.newName.trim();
+            if (newName) game.name = newName;
+
+            // 2. 파일 추가
+            if (state.editingGame.newFiles.length > 0) {
+                const inputs = document.querySelectorAll('#new-file-list .answer-input');
+                const newAnswers = {};
+                inputs.forEach(input => {
+                    newAnswers[input.dataset.fileName] = input.value.trim() || '정답 추후 공개';
+                });
+                
+                for (const file of state.editingGame.newFiles) {
+                    try {
+                        const dataUrl = await fileToDataUrl(file);
+                        game.images.push({ dataUrl, answer: newAnswers[file.name] });
+                    } catch (error) {
+                        showModal("오류", `${file.name} 파일을 처리하는 데 실패했습니다.`);
+                        return;
+                    }
+                }
+            }
+
+            db.save();
+            showModal("완료", "게임이 성공적으로 수정되었습니다!");
+            navigateTo('LIST');
+        };
+
+        const navigateTo = (page) => {
+            if (page === 'PLAYING') {
+                document.body.classList.add('game-playing');
+            } else {
+                document.body.classList.remove('game-playing');
+            }
+            state.currentPage = page;
+            render();
+        };
+
+        // --- 앱 초기화 ---
+        const init = () => { db.load(); render(); };
+        init();
+        
+    </script>
+</body>
+</html>
+
